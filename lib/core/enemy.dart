@@ -47,6 +47,10 @@ class Enemy {
   int xpReward = 0;
   int coinReward = 0;
   bool isDefeated = false;
+  // Flag to indicate defeated animation started; `isDefeated` will be set
+  // only after the defeated animation completes to allow the sprite to remain
+  // visible for the defeat animation and potential interactions.
+  bool defeatedAnimationStarted = false;
 
   // Enemy bounds
   late Map<String, dynamic> enemyBounds;
@@ -71,6 +75,10 @@ class Enemy {
     maxHealth = 100 + (level * 20);
     health = maxHealth;
     attackPower = 15 + (level * 5);
+    
+    // Set size based on level - level 1 bigger than player (32x64)
+    width = 32 + (level * 8);  // 40, 48, 56, 64, 72
+    height = 64 + (level * 16); // 80, 96, 112, 128, 144
     
     // Type-specific modifiers
     switch (type) {
@@ -204,6 +212,7 @@ class Enemy {
     if (currentAnimationState == 'defeated' && animationTimer >= 1.0) {
       // Enemy defeated animation complete
       isDefeated = true;
+      defeatedAnimationStarted = false;
     }
 
     // Frame index update for animation
@@ -254,12 +263,13 @@ class Enemy {
       currentAnimationState = 'attack';
       attackPower += 5; // Bonus damage for this attack
     } else {
-      // Correct answer - move to next quiz
+      // Correct answer - enemy takes damage
+      double damagePerCorrect = maxHealth / quizzes.length;
+      takeDamage(damagePerCorrect);
       currentQuizIndex++;
       
-      // Check if all quizzes answered
-      if (currentQuizIndex >= quizzes.length) {
-        // Enemy defeated
+      // If all quizzes answered and enemy not defeated, defeat anyway
+      if (currentQuizIndex >= quizzes.length && !isDefeated) {
         _onDefeated();
       }
     }
@@ -270,11 +280,13 @@ class Enemy {
   /// Take damage from player
   void takeDamage(double damageAmount) {
     health -= damageAmount;
+    debugPrint('[Enemy] $name took $damageAmount damage, HP=$health/$maxHealth');
     currentAnimationState = 'hurt';
     animationTimer = 0;
 
     if (health <= 0) {
       health = 0;
+      debugPrint('[Enemy] $name defeated!');
       _onDefeated();
     }
   }
@@ -288,8 +300,9 @@ class Enemy {
 
   /// Enemy defeated - trigger rewards and animations
   void _onDefeated() {
-    isDefeated = true;
+    // Start defeated animation; only set `isDefeated` after animation finishes
     isInBattle = false;
+    defeatedAnimationStarted = true;
     currentAnimationState = 'defeated';
     animationTimer = 0;
   }

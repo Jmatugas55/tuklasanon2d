@@ -1,7 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:tuklasanon2d/screens/game_screen.dart';
 
 void main() {
+  // Set the entire app to landscape orientation permanently
+  SystemChrome.setPreferredOrientations([
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
+  ]);
   runApp(const TuklasanonApp());
 }
 

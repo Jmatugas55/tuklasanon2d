@@ -164,29 +164,8 @@ if (y >= groundY) {
 }
 
 void _updateAnimations(double deltaTime) {
-animationTimer += deltaTime;
-if (isMoving) {
-currentAnimationState = 'run';
-if (animationTimer >= 0.1) {
-animationFrameIndex = (animationFrameIndex + 1) % 4;
-animationTimer = 0;
-}
-} else {
-if (currentAnimationState != 'hurt' && currentAnimationState != 'attack') {
-currentAnimationState = 'idle';
-animationFrameIndex = 0;
-}
-}
-
-if (currentAnimationState == 'hurt' && animationTimer >= 0.3) {
-  currentAnimationState = 'idle';
-  animationTimer = 0;
-}
-if (currentAnimationState == 'attack' && animationTimer >= 0.2) {
-  currentAnimationState = 'idle';
-  animationTimer = 0;
-}
-
+  // Animation state is now managed by GamePlayScreen
+  // This method is kept for future expansion but currently does nothing
 }
 
 void _updateCooldowns(double deltaTime) {

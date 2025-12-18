@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../services/audio_service.dart';
 import '../core/level_manager.dart';
 import 'gameplay_screen.dart';
 import 'about.dart';
@@ -15,6 +16,7 @@ class _GameScreenState extends State<GameScreen> {
   late LevelManager levelManager;
   bool gameStarted = false;
   int selectedLevel = 1;
+  double bgmVolume = 0.3;
 
   @override
   void initState() {
@@ -27,6 +29,9 @@ class _GameScreenState extends State<GameScreen> {
     ]);
 
     levelManager = LevelManager();
+    // Preload audio assets for smoother playback
+    AudioService.instance.init();
+    bgmVolume = AudioService.instance.bgmVolume;
   }
 
   @override
@@ -37,22 +42,28 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _startGame(int level) {
-    levelManager.loadLevel(level);
+    // Play looping background music for gameplay
+    AudioService.instance.playBgm();
+
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => GamePlayScreen(levelNumber: level),
       ),
     ).then((result) {
-      if (result == true) {
-        if (level < 5) {
-          _startGame(level + 1);
-        } else {
-          setState(() {
-            gameStarted = false;
-          });
-        }
-      }
+      // Stop BGM when returning to menu
+      AudioService.instance.stopBgm();
+
+      // When GamePlayScreen is closed (user clicks Exit), return to menu
+      setState(() {
+        gameStarted = false;
+      });
+
+      // Re-enforce landscape mode after returning from gameplay
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
     });
   }
 
@@ -94,11 +105,17 @@ class _GameScreenState extends State<GameScreen> {
     var levelDetails = levelManager.getLevelDetails();
     return AppBar(
       title: Text(levelDetails?['title'] ?? 'Level $selectedLevel'),
+      backgroundColor: Colors.transparent,
+      elevation: 0,
       leading: IconButton(
         icon: const Icon(Icons.arrow_back),
         onPressed: _backToMenu,
       ),
       actions: [
+        IconButton(
+          icon: const Icon(Icons.settings),
+          onPressed: _showSettingsDialog,
+        ),
         IconButton(
           icon: const Icon(Icons.info),
           onPressed: () => _showLevelInfo(levelDetails),
@@ -136,15 +153,7 @@ class _GameScreenState extends State<GameScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
             ),
           ),
-          const SizedBox(height: 16),
-          ElevatedButton.icon(
-            onPressed: () => _showLevelSelect(),
-            icon: const Icon(Icons.list),
-            label: const Text('Pili ug Lebel'),
-            style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
-            ),
-          ),
+         
           const SizedBox(height: 16),
           ElevatedButton.icon(
             onPressed: () {
@@ -156,7 +165,7 @@ class _GameScreenState extends State<GameScreen> {
               );
             },
             icon: const Icon(Icons.info_outline),
-            label: const Text('About Game'),
+            label: const Text('Tumong sa dula'),
             style: ElevatedButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
               backgroundColor: Colors.white,
@@ -170,36 +179,7 @@ class _GameScreenState extends State<GameScreen> {
 }
 
 
-  void _showLevelSelect() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Select Level'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: List.generate(5, (index) {
-              int levelNum = index + 1;
-              bool unlocked = levelManager.isLevelUnlocked(levelNum);
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: ElevatedButton(
-                  onPressed: unlocked
-                      ? () {
-                          Navigator.pop(context);
-                          _startGame(levelNum);
-                        }
-                      : null,
-                  child: Text(
-                      'Level $levelNum${!unlocked ? ' (Locked)' : ''}'),
-                ),
-              );
-            }),
-          ),
-        ),
-      ),
-    );
-  }
+
 
   Widget _buildGameplay() {
     var progress = levelManager.getProgressData();
@@ -210,7 +190,7 @@ class _GameScreenState extends State<GameScreen> {
         children: [
           // Level Map Display
           Container(
-            color: Colors.grey[300]?.withOpacity(0.5),
+            color: Colors.grey[300]?.withValues(alpha: 0.5),
             height: 300,
             width: double.infinity,
             child: Column(
@@ -359,6 +339,96 @@ class _GameScreenState extends State<GameScreen> {
             child: const Text('Close'),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showSettingsDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Settings'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Volume Control
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Background Music Volume',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        Slider(
+                          value: bgmVolume,
+                          min: 0.0,
+                          max: 1.0,
+                          divisions: 10,
+                          label: '${(bgmVolume * 100).round()}%',
+                          onChanged: (value) {
+                            setState(() {
+                              bgmVolume = value;
+                            });
+                            AudioService.instance.setBgmVolume(value);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                // Other settings can be added here
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        const Text(
+                          'Game Options',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(context);
+                            _backToMenu();
+                          },
+                          icon: const Icon(Icons.exit_to_app),
+                          label: const Text('Quit to Main Menu'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            // Reset level or something
+                            Navigator.pop(context);
+                            _simulateLevelCompletion(); // For demo
+                          },
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Reset Level'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -55,7 +55,7 @@ class LevelManager {
         enemies: [
           EnemyConfig(
             id: 'slime_01',
-            name: 'Slime of Confusion',
+            name: 'ManWood of Variable',
             type: 'slime',
             level: 1,
             hp: 100.0,
@@ -63,17 +63,6 @@ class LevelManager {
             attackPower: 15.0,
             quizzes: _getVariablesQuizzes(),
             spritePath: 'assets/images/enemies/attack.gif',
-          ),
-          EnemyConfig(
-            id: 'slime_02',
-            name: 'armor of Confusion',
-            type: 'slime',
-            level: 1,
-            hp: 100.0,
-            maxHp: 100.0,
-            attackPower: 15.0,
-            quizzes: _getVariablesQuizzes(),
-            spritePath: 'assets/images/player/player_idle.gif',
           ),
         ],
         lessonQuizzes: _getVariablesQuizzes(),
@@ -176,7 +165,7 @@ class LevelManager {
         enemies: [
           EnemyConfig(
             id: 'golem_01',
-            name: 'Logic Golem',
+            name: 'bone of logic',
             type: 'logic_golem',
             level: 3,
             hp: 150.0,
@@ -254,7 +243,7 @@ class LevelManager {
         enemies: [
           EnemyConfig(
             id: 'loopbug_01',
-            name: 'Loop Bug',
+            name: 'bone of Loop',
             type: 'loop_bug',
             level: 4,
             hp: 100.0,
@@ -329,11 +318,11 @@ class LevelManager {
         title: 'Object-Oriented Programming',
         topic: 'oop_basics',
         description: 'Learn the fundamentals of OOP: classes, objects, and methods.',
-        mapImagePath: 'assets/images/maps/level5.avif',
+        mapImagePath: 'assets/images/maps/background.jpg',
         enemies: [
           EnemyConfig(
             id: 'bugmonster_01',
-            name: 'Bug Monster',
+            name: 'Final Boss - Bug Monster',
             type: 'loop_bug',
             level: 5,
             hp: 100.0,
@@ -411,7 +400,7 @@ class LevelManager {
     return [
       Quiz(
         id: 'q1_var',
-        question: 'Which data type is used to store whole numbers?',
+        question: 'unsa nga data type ang ang nag gunit sa tanan numbers?',
         options: ['double', 'int', 'boolean', 'String'],
         correctAnswerIndex: 1,
         topic: 'variables_datatypes',
@@ -422,7 +411,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q2_var',
-        question: 'What is the correct way to declare a variable?',
+        question: 'unsa ang tama nga pamaagi sa pag declare ug variable?',
         options: [
           'String name = "John";',
           'name String = "John";',
@@ -438,7 +427,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q3_var',
-        question: 'Which is not a primitive data type in Java?',
+        question: 'Asa and dli primitive data type sa Java?',
         options: ['int', 'double', 'boolean', 'Array'],
         correctAnswerIndex: 3,
         topic: 'variables_datatypes',
@@ -449,7 +438,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q4_var',
-        question: 'What is the range of the int data type?',
+        question: 'unsa ang range sa int nga data type?',
         options: [
           '0 to 255',
           '-2,147,483,648 to 2,147,483,647',
@@ -465,7 +454,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q5_var',
-        question: 'Which variable name is valid in Java?',
+        question: 'Asa nga pangalan sa variable ang valid sa Java?',
         options: ['2nd_name', '_private', 'class', 'my-variable'],
         correctAnswerIndex: 1,
         topic: 'variables_datatypes',
@@ -482,18 +471,18 @@ class LevelManager {
     return [
       Quiz(
         id: 'q1_op',
-        question: 'What is the result of 10 % 3?',
+        question: 'unsa may result sa 10 % 3?',
         options: ['3', '3.33', '1', '0'],
         correctAnswerIndex: 2,
         topic: 'operators',
         difficulty: 'easy',
         explanation:
-            'The modulus operator (%) returns the remainder. 10 divided by 3 equals 3 remainder 1.',
+            'ang modulus operator (%) returns the remainder. 10 divided by 3 equals 3 remainder 1.',
         xpReward: 10,
       ),
       Quiz(
         id: 'q2_op',
-        question: 'What operator is used to compare if two values are equal?',
+        question: 'unsa nga operator ang gamiton para ma compare and duha ka value ug equal?',
         options: ['=', '==', '!=', '<>'],
         correctAnswerIndex: 1,
         topic: 'operators',
@@ -504,7 +493,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q3_op',
-        question: 'What is the result of true && false?',
+        question: 'unsa ang result sa true && false?',
         options: ['true', 'false', 'null', 'Error'],
         correctAnswerIndex: 1,
         topic: 'operators',
@@ -515,7 +504,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q4_op',
-        question: 'What is the result of true || false?',
+        question: 'Unsa ang result sa true || false?',
         options: ['true', 'false', 'null', 'Error'],
         correctAnswerIndex: 0,
         topic: 'operators',
@@ -526,7 +515,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q5_op',
-        question: 'What is the result of !true?',
+        question: 'Unsa ang result sa !true?',
         options: ['1', 'false', 'null', '0'],
         correctAnswerIndex: 1,
         topic: 'operators',
@@ -543,7 +532,7 @@ class LevelManager {
     return [
       Quiz(
         id: 'q1_cond',
-        question: 'What is the output of this code?\nif (5 > 3) { print("A"); }',
+        question: 'unsa ang output ani nga code?\nif (5 > 3) { System.out.println("A"); }',
         options: ['A', 'Error', 'Nothing', 'B'],
         correctAnswerIndex: 0,
         topic: 'conditionals',
@@ -554,7 +543,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q2_cond',
-        question: 'How many times does this loop run?\nfor (int i = 0; i < 3; i++)',
+        question: 'kapila mani nga loop mo dagan?\nfor (int i = 0; i < 3; i++)',
         options: ['2', '3', '4', '0'],
         correctAnswerIndex: 1,
         topic: 'conditionals',
@@ -566,7 +555,7 @@ class LevelManager {
       Quiz(
         id: 'q3_cond',
         question:
-            'What is the output of this code?\nint x = 5;\nif (x > 5) { print("A"); }\nelse { print("B"); }',
+            'Unsa ang output ani nga code?\nint x = 5;\nif (x > 5) { System.out.println("A"); }\nelse { System.out.println("B"); }',
         options: ['A', 'B', 'AB', 'Error'],
         correctAnswerIndex: 1,
         topic: 'conditionals',
@@ -577,12 +566,12 @@ class LevelManager {
       ),
       Quiz(
         id: 'q4_cond',
-        question: 'Which statement correctly uses the switch statement?',
+        question: 'Asa nga statement ang tama nga pag gamit sa switch statement?',
         options: [
-          'switch x = 5; { case 5: print("five"); }',
-          'switch (x) { case 5: print("five"); break; }',
-          'switch x { case 5 print("five"); }',
-          'case 5: switch (x) { print("five"); }'
+          'switch x = 5; { case 5: System.out.println("five"); }',
+          'switch (x) { case 5: System.out.println("five"); break; }',
+          'switch x { case 5 System.out.println("five"); }',
+          'case 5: switch (x) { System.out.println("five"); }'
         ],
         correctAnswerIndex: 1,
         topic: 'conditionals',
@@ -594,7 +583,7 @@ class LevelManager {
       Quiz(
         id: 'q5_cond',
         question:
-            'What is the purpose of "break" in a switch statement?',
+            'Nganong mag gamit man ug "break" sa switch statement?',
         options: [
           'To start the program',
           'To exit the switch block',
@@ -616,7 +605,7 @@ class LevelManager {
     return [
       Quiz(
         id: 'q1_loop',
-        question: 'How many times does this loop run?\nfor (int i = 0; i <= 5; i++)',
+        question: 'kapila mani nga loop mo run?\nfor (int i = 0; i <= 5; i++)',
         options: ['5', '6', '4', 'Infinite'],
         correctAnswerIndex: 1,
         topic: 'loops',
@@ -627,7 +616,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q2_loop',
-        question: 'What does "break" do in a loop?',
+        question: 'Unsa may gamit sa "break" sa loop?',
         options: [
           'Pauses the loop',
           'Exits the loop immediately',
@@ -643,7 +632,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q3_loop',
-        question: 'What does "continue" do in a loop?',
+        question: 'unsa may gamit sa "continue" sa loop?',
         options: [
           'Exits the loop',
           'Pauses execution',
@@ -659,7 +648,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q4_loop',
-        question: 'Which loop is best for iterating through an array?',
+        question: 'Asa nga loop ang nindot gamiton sa array?',
         options: ['while', 'do-while', 'for or for-each', 'infinite loop'],
         correctAnswerIndex: 2,
         topic: 'loops',
@@ -671,7 +660,7 @@ class LevelManager {
       Quiz(
         id: 'q5_loop',
         question:
-            'What is the output of this code?\nint sum = 0;\nfor (int i = 1; i <= 3; i++) { sum += i; }\nprint(sum);',
+            'Unsa ang output ani nga Code?\nint sum = 0;\nfor (int i = 1; i <= 3; i++) { sum += i; }\nSystem.out.println(sum);',
         options: ['6', '5', '3', '0'],
         correctAnswerIndex: 0,
         topic: 'loops',
@@ -688,12 +677,12 @@ class LevelManager {
     return [
       Quiz(
         id: 'q1_oop',
-        question: 'What is a class in Java?',
+        question: 'unsa man ang class sa java?',
         options: [
-          'An instance of an object',
-          'A blueprint for creating objects',
-          'A method in a program',
-          'A type of variable'
+          'instance sa object',
+          'blueprint para mag buhat objects',
+          'method sa program',
+          'klase sa Variable'
         ],
         correctAnswerIndex: 1,
         topic: 'oop_basics',
@@ -704,7 +693,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q2_oop',
-        question: 'What is the purpose of a constructor?',
+        question: 'Unsa man ang purpose sa constructor?',
         options: [
           'To define methods',
           'To create and initialize objects',
@@ -720,7 +709,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q3_oop',
-        question: 'What are attributes in a class?',
+        question: 'Unsa man ang attributes sa class?',
         options: [
           'Methods that perform actions',
           'Variables that store data for objects',
@@ -736,7 +725,7 @@ class LevelManager {
       ),
       Quiz(
         id: 'q4_oop',
-        question: 'What are methods in a class?',
+        question: 'Unsa man ang methods sa class?',
         options: [
           'Variables that store numbers',
           'Functions that define behavior and actions',
@@ -753,7 +742,7 @@ class LevelManager {
       Quiz(
         id: 'q5_oop',
         question:
-            'How do you create an object from a class?\nExample: class Student { }',
+            'Unsaon man nimo pag himo ug object sa class?\nExample: class Student { }',
         options: [
           'Student s;',
           'Student s = new Student();',
@@ -802,13 +791,14 @@ class LevelManager {
 
     // Initialize enemies from EnemyConfig
     enemies.clear();
-    for (var enemyConfig in currentLevelConfig!.enemies) {
+    for (int i = 0; i < currentLevelConfig!.enemies.length; i++) {
+      var enemyConfig = currentLevelConfig!.enemies[i];
       var enemy = Enemy(
         id: enemyConfig.id,
         name: enemyConfig.name,
         type: enemyConfig.type,
         level: enemyConfig.level,
-        x: cameraWidth - 32 - 16, // place at the very right edge (will adjust width)
+        x: 200.0 + (i * 150.0), // Space enemies evenly across the level
         y: groundY,
         quizzes: enemyConfig.quizzes,
         xpReward: (25 + (enemyConfig.level * 10)).toInt(),
@@ -818,8 +808,6 @@ class LevelManager {
       enemy.patrolSpeed = 0;
       enemy.detectionRange = 0;
       enemy.patrolTimer = 0;
-      // adjust x using enemy width if available
-      enemy.x = cameraWidth - enemy.width - 16;
       enemies.add(enemy);
     }
 

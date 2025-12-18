@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:vector_math/vector_math_64.dart' as vm;
 import '../core/level_manager.dart';
 import '../core/player.dart';
 import '../core/enemy.dart';
 import '../models/game_models.dart';
+import '../services/audio_service.dart';
 
 class GamePlayScreen extends StatefulWidget {
   final int levelNumber;
@@ -15,7 +19,7 @@ class GamePlayScreen extends StatefulWidget {
 }
 
 class _GamePlayScreenState extends State<GamePlayScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late LevelManager levelManager;
   late AnimationController gameLoopController;
   Player? player;
@@ -33,6 +37,7 @@ class _GamePlayScreenState extends State<GamePlayScreen>
   bool inBattle = false;
   Quiz? currentQuiz;
   bool quizShown = false;
+  int wrongAnswerCount = 0;
 
   // Input handling
   final Set<LogicalKeyboardKey> pressedKeys = {};
@@ -41,33 +46,49 @@ class _GamePlayScreenState extends State<GamePlayScreen>
   bool rightPressed = false;
   bool jumpTriggered = false;
 
+  // Flag to prevent multiple dialogs
+  bool isDialogShowing = false;
+
+  // Flag to track how dialog was dismissed
+  bool dialogDismissedByAnswer = false;
+
+  // Audio settings
+  double bgmVolume = 0.3;
+
   // Tweak: how many pixels above bottom to consider ground
-  static const double _groundOffset = 20.0;
+  static const double _groundOffset = 50.0;
 
   @override
   void initState() {
     super.initState();
+    // Observe app lifecycle to reapply orientation on resume
+    WidgetsBinding.instance.addObserver(this);
 
     // store starting level
     currentLevel = widget.levelNumber;
 
     // Force landscape mode while on gameplay screen so maps always show in landscape.
+    debugPrint('[GamePlayScreen] Setting orientation to landscape mode');
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
-    ]);
+    ]).then((_) {
+      debugPrint('[GamePlayScreen] Orientation set to landscape successfully');
+    }).catchError((error) {
+      debugPrint('[GamePlayScreen] Failed to set landscape orientation: $error');
+    });
 
     levelManager = LevelManager();
+    bgmVolume = AudioService.instance.bgmVolume;
 
     // We'll load the level after we know camera dimensions (after first frame)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final size = MediaQuery.of(context).size;
 
-      // Use entire available area for camera (we subtract AppBar height later if needed)
+      // Use entire available area for camera
       levelManager.cameraWidth = size.width;
-      // Reserve some for AppBar; make sure cameraHeight is positive
-      levelManager.cameraHeight =
-          (size.height - kToolbarHeight - 8).clamp(100.0, double.infinity);
+      // Use full height for gameplay since AppBar is removed
+      levelManager.cameraHeight = size.height.clamp(100.0, double.infinity);
 
       // load the level using helper so we can reposition sprites to the ground
       _loadLevel(currentLevel);
@@ -82,7 +103,49 @@ class _GamePlayScreenState extends State<GamePlayScreen>
     gameLoopController.repeat();
 
     // Listen to keyboard input (modern keyboard handlers)
-    ServicesBinding.instance.keyboard.addHandler(_handleKeyEvent);
+    try {
+      ServicesBinding.instance.keyboard.addHandler(_handleKeyEvent);
+    } catch (_) {
+      // ignore when unavailable
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    debugPrint('[GamePlayScreen] App lifecycle state changed to: $state');
+    if (!mounted) return;
+    if (state == AppLifecycleState.resumed) {
+      debugPrint('[GamePlayScreen] App resumed - re-applying landscape orientation');
+      // Re-apply landscape orientation in case the system or another route changed it
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]).then((_) {
+        debugPrint('[GamePlayScreen] Landscape orientation re-applied on resume');
+      }).catchError((error) {
+        debugPrint('[GamePlayScreen] Failed to re-apply landscape orientation on resume: $error');
+      });
+
+      // Recompute camera sizes and reposition sprites to ensure they remain on-screen
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final mq = MediaQuery.of(context);
+        levelManager.cameraWidth = mq.size.width;
+        levelManager.cameraHeight =
+            mq.size.height.clamp(100.0, double.infinity);
+
+        if (player != null) {
+          player!.y = (levelManager.cameraHeight - player!.height - _groundOffset)
+              .clamp(0.0, double.infinity);
+        }
+        for (final e in enemies) {
+          e.y = (levelManager.cameraHeight - e.height - _groundOffset)
+              .clamp(0.0, double.infinity);
+        }
+
+        // Make sure the UI reflects the changes
+        if (mounted) setState(() {});
+      });
+    }
   }
 
   /// Loads a level into levelManager and positions player/enemies to the ground.
@@ -94,7 +157,7 @@ class _GamePlayScreenState extends State<GamePlayScreen>
         // Fallback to MediaQuery if possible
         final mq = MediaQuery.of(context);
         levelManager.cameraWidth = mq.size.width;
-        levelManager.cameraHeight = (mq.size.height - kToolbarHeight - 8)
+        levelManager.cameraHeight = mq.size.height
             .clamp(100.0, double.infinity);
       }
 
@@ -103,6 +166,7 @@ class _GamePlayScreenState extends State<GamePlayScreen>
       inBattle = false;
       quizShown = false;
       levelComplete = false;
+      wrongAnswerCount = 0;
 
       // Load via LevelManager (wrap in try/catch in case the requested level does not exist)
       levelManager.loadLevel(levelNum);
@@ -125,9 +189,8 @@ class _GamePlayScreenState extends State<GamePlayScreen>
       for (final e in enemies) {
         e.y = (levelManager.cameraHeight - e.height - _groundOffset)
             .clamp(0.0, double.infinity);
-        // ensure enemies are inside horizontal bounds
-        e.x = e.x.clamp(
-            0.0, (levelManager.cameraWidth - e.width).clamp(0.0, double.infinity));
+        // Position all enemies slightly left of the very right end of the screen
+        e.x = (levelManager.cameraWidth - e.width - 40).clamp(0.8, double.infinity);
       }
 
       if (enemies.isNotEmpty) {
@@ -181,9 +244,27 @@ class _GamePlayScreenState extends State<GamePlayScreen>
 
       // Apply horizontal movement
       if (moveDir != 0) {
-        player!.x += moveDir * player!.speed * 0.025;
+        player!.x += moveDir * player!.speed * 0.016;
       }
       player!.velocityX = moveDir * player!.speed;
+
+      // Update facing direction based on movement
+      if (moveDir > 0) {
+        player!.isFacingRight = true;
+      } else if (moveDir < 0) {
+        player!.isFacingRight = false;
+      }
+
+      // Set moving state so player plays run animation while moving
+      player!.isMoving = moveDir != 0;
+      if (player!.isMoving) {
+        player!.currentAnimationState = 'run';
+        debugPrint('[GamePlayScreen] Player moving, set animation to RUN');
+      } else {
+        // Idle state: reset animation
+        player!.currentAnimationState = 'idle';
+        debugPrint('[GamePlayScreen] Player idle, set animation to IDLE');
+      }
 
       // Jump trigger (one-shot when button pressed)
       if (jumpTriggered) {
@@ -236,9 +317,15 @@ class _GamePlayScreenState extends State<GamePlayScreen>
 
   // Show the quiz dialog. Pauses game loop and shows a large dialog aligned for mobile.
   void _showQuizBattle() {
-    if (activeEnemy == null || activeEnemy!.quizzes.isEmpty) return;
+    if (activeEnemy == null || activeEnemy!.quizzes.isEmpty || isDialogShowing) {
+      debugPrint('[Dialog] Cannot show quiz battle: enemy=$activeEnemy, quizzes=${activeEnemy?.quizzes.length}, isDialogShowing=$isDialogShowing');
+      return;
+    }
 
-    currentQuiz = activeEnemy!.quizzes.first;
+    debugPrint('[Dialog] Showing quiz battle for enemy ${activeEnemy!.id}');
+
+    // Get the enemy-managed current quiz so we advance through all its questions
+    currentQuiz = activeEnemy!.getCurrentQuiz();
     quizShown = true;
 
     // Pause game loop while dialog is shown
@@ -246,20 +333,23 @@ class _GamePlayScreenState extends State<GamePlayScreen>
       gameLoopController.stop();
     }
 
+    isDialogShowing = true;
+    dialogDismissedByAnswer = false;
+
     showDialog(
       context: context,
-      barrierDismissible: false,
+      barrierDismissible: true,
       builder: (dialogContext) {
         final mq = MediaQuery.of(dialogContext).size;
-        final dialogWidth = mq.width * 0.82;
-        final dialogHeight = mq.height * 0.86;
+        final dialogWidth = mq.width * 0.60;
+        // final dialogHeight = mq.height * 0.9;
 
         return Center(
           child: Material(
             color: Colors.transparent,
             child: Container(
               width: dialogWidth,
-              height: dialogHeight,
+              // height: dialogHeight,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: Colors.grey[900],
@@ -275,6 +365,7 @@ class _GamePlayScreenState extends State<GamePlayScreen>
         );
       },
     ).then((_) {
+      debugPrint('[Dialog] Dialog dismissed, resuming game loop');
       // Resume loop if not already resumed by handlers
       if (mounted && !gameLoopController.isAnimating && !levelComplete) {
         gameLoopController.repeat();
@@ -283,83 +374,98 @@ class _GamePlayScreenState extends State<GamePlayScreen>
       // Ensure battle flags don't remain stuck if dialog dismissed
       quizShown = false;
       inBattle = false;
+      isDialogShowing = false;
+
+      // Move player away from enemy only if dialog was dismissed by tapping outside (not by answering)
+      if (!dialogDismissedByAnswer && player != null) {
+        player!.x = (player!.x - 80).clamp(0.0, levelManager.cameraWidth - player!.width);
+      }
     });
   }
 
   // Handles both correct and incorrect answers.
   void _handleQuizAnswer(bool isCorrect) {
-    // Close any open dialog
-    if (Navigator.of(context, rootNavigator: true).canPop()) {
-      Navigator.of(context, rootNavigator: true).pop();
-    }
-
-    // Stop animations briefly while processing
+    dialogDismissedByAnswer = true;
+    // The dialog that triggered this handler closes itself (the dialog uses
+    // its own context to pop). Do NOT pop using the root navigator here —
+    // that can accidentally pop the gameplay route and return to the menu.
+    // Just stop the game loop briefly while processing the answer.
     if (gameLoopController.isAnimating) {
       gameLoopController.stop();
     }
 
-    if (isCorrect) {
-      // Player attack animation and mark enemy defeated
-      player?.currentAnimationState = 'attack';
-      activeEnemy?.isDefeated = true;
-      quizShown = false;
-      inBattle = false;
+    if (activeEnemy != null) {
+      debugPrint('[Quiz] Answer received for quiz "${currentQuiz?.id}" - correct: $isCorrect');
 
-      // Move player a bit left to avoid re-collision
-      if (player != null) {
-        player!.x = (player!.x - 30).clamp(0.0, levelManager.cameraWidth - player!.width);
-        // ensure player sits on ground
-        player!.y = (levelManager.cameraHeight - player!.height - _groundOffset)
-            .clamp(0.0, double.infinity);
-      }
+      if (isCorrect) {
+        // Delegate to enemy to advance its internal quiz index
+        activeEnemy!.handleQuizAnswer(true);
+        player?.currentAnimationState = 'attack';
 
-      // Advance index to point to the next enemy (next enemy will be activated when continue pressed)
-      currentEnemyIndex++;
-
-      if (currentEnemyIndex < enemies.length) {
-        // Pre-set next enemy for when player continues
-        activeEnemy = enemies[currentEnemyIndex];
-
-        Future.delayed(const Duration(milliseconds: 150), () {
-          _showNextEnemyPopup();
-        });
-      } else {
-        // All enemies defeated -> show level complete popup
-        levelComplete = true;
-        Future.delayed(const Duration(milliseconds: 150), () {
-          _showLevelCompletePopup();
-        });
-      }
-    } else {
-      // Wrong answer => player takes damage and battle ends (enemy remains)
-      player?.currentAnimationState = 'hurt';
-      if (player != null) {
-        player!.health -= 15; // adjust as needed
-        if (player!.health <= 0) {
-          player!.health = 0;
-          Future.delayed(const Duration(milliseconds: 150), () {
-            _showGameOverPopup();
-          });
-        } else {
-          // Release battle state and resume game; enemy remains alive
-          inBattle = false;
-          quizShown = false;
-          player!.x = (player!.x - 20).clamp(0.0, levelManager.cameraWidth - player!.width);
-          player!.y = (levelManager.cameraHeight - player!.height - _groundOffset)
-              .clamp(0.0, double.infinity);
-
-          Future.delayed(const Duration(milliseconds: 100), () {
-            if (mounted && !gameLoopController.isAnimating) {
-              gameLoopController.repeat();
+        // If enemy still has more quizzes, show next quiz for the same enemy
+        if (activeEnemy!.currentQuizIndex < activeEnemy!.quizzes.length) {
+          debugPrint('[Quiz] Enemy ${activeEnemy!.id} has more quizzes. Showing next quiz (${activeEnemy!.currentQuizIndex}/${activeEnemy!.quizzes.length}).');
+          // small delay then show next quiz dialog
+          Future.delayed(const Duration(milliseconds: 1000), () {
+            if (mounted) {
+              _showQuizBattle();
             }
           });
+        } else {
+          // Enemy finished all quizzes -> mark defeated and proceed to next enemy
+          activeEnemy!.isDefeated = true;
+          quizShown = false;
+          inBattle = false;
+          currentEnemyIndex++;
+          debugPrint('[Quiz] Enemy ${activeEnemy!.id} defeated by quizzes. Moving to enemy index $currentEnemyIndex');
+
+          if (currentEnemyIndex < enemies.length) {
+            activeEnemy = enemies[currentEnemyIndex];
+            Future.delayed(const Duration(milliseconds: 150), () {
+              _showNextEnemyPopup();
+            });
+          } else {
+            levelComplete = true;
+            Future.delayed(const Duration(milliseconds: 150), () {
+              _showLevelCompletePopup();
+            });
+          }
         }
       } else {
-        // No player instance - resume anyway
-        inBattle = false;
-        quizShown = false;
-        if (!gameLoopController.isAnimating) {
-          gameLoopController.repeat();
+        // Wrong answer: subtract fixed 15 HP from player (enemy damage)
+        player?.currentAnimationState = 'hurt';
+        if (player != null) {
+          const double damagePerWrong = 15.0;
+          player!.health -= damagePerWrong;
+          debugPrint('[Quiz] Wrong answer: player took $damagePerWrong damage, HP=${player!.health}/${player!.maxHealth}');
+
+          if (player!.health <= 0) {
+            player!.health = 0;
+            AudioService.instance.playGameOver();
+            Future.delayed(const Duration(milliseconds: 150), () {
+              _showGameOverPopup();
+            });
+            // no further action
+          } else {
+            // Resume game; allow player to continue
+            inBattle = false;
+            quizShown = false;
+            // small pushback
+            player!.x = (player!.x - 20).clamp(0.0, levelManager.cameraWidth - player!.width);
+            player!.y = (levelManager.cameraHeight - player!.height - _groundOffset)
+                .clamp(0.0, double.infinity);
+
+            Future.delayed(const Duration(milliseconds: 100), () {
+              if (mounted && !gameLoopController.isAnimating) {
+                gameLoopController.repeat();
+              }
+            });
+          }
+        } else {
+          // No player; just resume
+          inBattle = false;
+          quizShown = false;
+          if (!gameLoopController.isAnimating) gameLoopController.repeat();
         }
       }
     }
@@ -387,7 +493,7 @@ class _GamePlayScreenState extends State<GamePlayScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Enemy Defeated!',
+                  const Text('tama imong tubag!',
                       style:
                           TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
@@ -398,12 +504,16 @@ class _GamePlayScreenState extends State<GamePlayScreen>
                     children: [
                       ElevatedButton(
                         onPressed: () {
-                          Navigator.pop(dialogContext); // close popup
+                          // Close popup only - don't navigate anywhere
+                          Navigator.pop(dialogContext);
 
-                          // allow gameplay again and activate next enemy
+                          if (!mounted) return;
+
+                          // Reset battle flags
                           inBattle = false;
                           quizShown = false;
 
+                          // Position next enemy if available
                           if (currentEnemyIndex < enemies.length) {
                             activeEnemy = enemies[currentEnemyIndex];
                             // ensure enemy sits on ground
@@ -411,13 +521,13 @@ class _GamePlayScreenState extends State<GamePlayScreen>
                                 .clamp(0.0, double.infinity);
                           }
 
-                          // resume loop
+                          // Resume game loop
                           if (!gameLoopController.isAnimating) {
                             gameLoopController.repeat();
                           }
                           setState(() {});
                         },
-                        child: const Text('Continue'),
+                        child: const Text('padayun'),
                       ),
                     ],
                   ),
@@ -427,10 +537,18 @@ class _GamePlayScreenState extends State<GamePlayScreen>
           ),
         );
       },
-    );
+    ).then((_) {
+      // Make sure loop is running after dialog closes
+      if (mounted && !gameLoopController.isAnimating && !levelComplete) {
+        gameLoopController.repeat();
+      }
+    });
   }
 
   void _showLevelCompletePopup() {
+    // Play level completed sound
+    AudioService.instance.playLevelCompleted();
+
     // pause
     if (gameLoopController.isAnimating) gameLoopController.stop();
 
@@ -441,77 +559,74 @@ class _GamePlayScreenState extends State<GamePlayScreen>
         final mq = MediaQuery.of(dialogContext).size;
         return Dialog(
           insetPadding: EdgeInsets.symmetric(
-              horizontal: mq.width * 0.06, vertical: mq.height * 0.06),
+              horizontal: mq.width * 0.08, vertical: mq.height * 0.06),
           child: SizedBox(
-            width: mq.width * 0.7,
+            width: mq.width * 0.8,
             child: Padding(
               padding: const EdgeInsets.all(14.0),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Level Complete!',
+                  const Text('daog ka sa lebel!',
                       style:
                           TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
-                  const Text('You have defeated all enemies!'),
+                  const Text('tama imong tubag!'),
                   const SizedBox(height: 18),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       ElevatedButton(
-                        onPressed: () async {
-                          // Close dialog first
+                        onPressed: () {
+                          // Close dialog and load next level internally
                           Navigator.pop(dialogContext);
 
-                          // Increment the currentLevel and attempt to load the next level.
-                          // Use _loadLevel which returns a Future<bool> so we can detect failure.
-                          final next = currentLevel + 1;
-
-                          // Give the dialog a short time to close before loading the next level.
-                          await Future.delayed(const Duration(milliseconds: 120));
-
-                          final loaded = await _loadLevel(next);
-                          if (loaded) {
-                            // Only update currentLevel if load succeeded.
-                            currentLevel = next;
+                          if (currentLevel < 5) {
+                            // Load next level without leaving the screen
+                            _loadLevel(currentLevel + 1);
+                            currentLevel = currentLevel + 1;
                           } else {
-                            // If next level couldn't be loaded, show a SnackBar with an actionable option.
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Next level ($next) not available. Returning to level select.'),
-                                  duration: const Duration(seconds: 2),
-                                ),
-                              );
-                              // keep user on current screen; optionally navigate back after short delay
-                            }
+                            // Level 5 complete - show game completion message
+                            _showGameCompletionPopup();
                           }
                         },
                         style: ElevatedButton.styleFrom(
                             backgroundColor: Colors.green),
-                        child: const Text('Next Level'),
+                        child: const Text('sunod lebel'),
                       ),
                       const SizedBox(width: 8),
                       ElevatedButton(
                         onPressed: () {
                           // Stay on same screen but restart same level
                           Navigator.pop(dialogContext);
-                          _loadLevel(currentLevel);
+                          if (mounted) {
+                            _loadLevel(currentLevel);
+                          }
                         },
                         style:
                             ElevatedButton.styleFrom(backgroundColor: Colors.blue),
-                        child: const Text('Replay'),
+                        child: const Text('utro'),
                       ),
                       const SizedBox(width: 8),
                       ElevatedButton(
                         onPressed: () {
-                          // Exit to menu
                           Navigator.pop(dialogContext);
-                          Navigator.pop(context); // return to previous screen/menu
+                          if (mounted) {
+                            // Reset orientation to portrait before leaving
+                            SystemChrome.setPreferredOrientations([
+                              DeviceOrientation.portraitUp,
+                              DeviceOrientation.portraitDown,
+                            ]);
+                            Future.delayed(const Duration(milliseconds: 100), () {
+                              if (mounted) {
+                                Navigator.pop(context); // Return to GameScreen
+                              }
+                            });
+                          }
                         },
                         style:
-                            ElevatedButton.styleFrom(backgroundColor: Colors.grey),
-                        child: const Text('Exit'),
+                            ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                        child: const Text('undang duwa'),
                       ),
                     ],
                   ),
@@ -523,7 +638,7 @@ class _GamePlayScreenState extends State<GamePlayScreen>
       },
     ).then((_) {
       // ensure game loop resumes if still appropriate
-      if (mounted && !gameLoopController.isAnimating) {
+      if (mounted && !gameLoopController.isAnimating && !levelComplete) {
         gameLoopController.repeat();
       }
     });
@@ -547,30 +662,32 @@ class _GamePlayScreenState extends State<GamePlayScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Game Over',
+                  const Text('human ang duwa',
                       style:
                           TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
-                  const Text('You have been defeated.'),
+                  const Text('na pildi ka.'),
                   const SizedBox(height: 16),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       ElevatedButton(
                         onPressed: () {
                           Navigator.pop(dialogContext); // Close popup
-                          Navigator.pop(context); // Return to menu
+                          Navigator.of(dialogContext).popUntil((route) => route.isFirst); // Return to GameScreen
                         },
                         style:
                             ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                        child: const Text('Back to Menu'),
+                        child: const Text('balik sa menu'),
                       ),
                       const SizedBox(width: 8),
                       ElevatedButton(
                         onPressed: () {
                           Navigator.pop(dialogContext);
                           // restart current level
-                          _loadLevel(currentLevel);
+                          if (mounted) {
+                            _loadLevel(currentLevel);
+                          }
                         },
                         child: const Text('Retry'),
                       ),
@@ -589,296 +706,542 @@ class _GamePlayScreenState extends State<GamePlayScreen>
     });
   }
 
+  void _showGameCompletionPopup() {
+    // Play level completed sound for game completion
+    AudioService.instance.playLevelCompleted();
+
+    // Game completed - all 5 levels done!
+    if (gameLoopController.isAnimating) gameLoopController.stop();
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        final mq = MediaQuery.of(dialogContext).size;
+        return Dialog(
+          insetPadding: EdgeInsets.symmetric(
+              horizontal: mq.width * 0.06, vertical: mq.height * 0.06),
+          child: SizedBox(
+            width: mq.width * 0.7,
+            child: Padding(
+              padding: const EdgeInsets.all(14.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('🎉 Game Complete! 🎉',
+                      style:
+                          TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 12),
+                  const Text('You have completed all levels!',
+                      style: TextStyle(fontSize: 16)),
+                  const SizedBox(height: 18),
+                  ElevatedButton(
+                    onPressed: () {
+                      Navigator.pop(dialogContext);
+                      if (mounted) {
+                        // Reset orientation to portrait before leaving
+                        SystemChrome.setPreferredOrientations([
+                          DeviceOrientation.portraitUp,
+                          DeviceOrientation.portraitDown,
+                        ]);
+                        Future.delayed(const Duration(milliseconds: 100), () {
+                          if (mounted) {
+                            Navigator.pop(context); // Return to GameScreen
+                          }
+                        });
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green),
+                    child: const Text('Back to Menu'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Build map image with enhanced error handling and caching for all levels
+  Widget _buildMapImage(String imagePath) {
+    return Image.asset(
+      imagePath,
+      fit: BoxFit.fill,
+      width: double.infinity,
+      height: double.infinity,
+      alignment: Alignment.bottomCenter,
+      cacheHeight: 1000,
+      cacheWidth: 1600,
+      errorBuilder: (context, error, stackTrace) {
+        debugPrint('Error loading map image: $imagePath - $error');
+        debugPrintStack(stackTrace: stackTrace);
+        return Container(
+          color: Colors.grey[900],
+          child: Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.image_not_supported,
+                    size: 64, color: Colors.grey),
+                const SizedBox(height: 16),
+                Text(
+                  'Error loading: $imagePath',
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                ElevatedButton(
+                  onPressed: () {
+                    // Clear image cache and reload
+                    imageCache.clear();
+                    imageCache.clearLiveImages();
+                    setState(() {});
+                  },
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   void dispose() {
+    debugPrint('[GamePlayScreen] Disposing gameplay screen - keeping landscape orientation');
     gameLoopController.dispose();
-    ServicesBinding.instance.keyboard.removeHandler(_handleKeyEvent);
+    try {
+      ServicesBinding.instance.keyboard.removeHandler(_handleKeyEvent);
+    } catch (_) {}
+    WidgetsBinding.instance.removeObserver(this);
 
-    // Reset to portrait mode when leaving gameplay screen
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]);
+    // Keep landscape orientation permanently for the entire app
+    // Do NOT reset to portrait mode - this was causing the alignment issues
+    debugPrint('[GamePlayScreen] Keeping landscape orientation for consistent gameplay experience');
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // Use SafeArea to avoid OS overlays hiding bottom of the map on Android
+    // AppBar removed to maximize game area
     return Scaffold(
-      appBar: AppBar(
-        title: Text(levelTitle.isNotEmpty ? levelTitle : 'Level $currentLevel'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Center(
-              child: Text(
-                'Health: ${player?.health.toStringAsFixed(0) ?? 0} | Enemy: ${(currentEnemyIndex < enemies.length ? currentEnemyIndex + 1 : enemies.length)}/${enemies.length}',
-                style: const TextStyle(color: Colors.white),
+      body: Stack(
+        children: [
+          // Map Background - ensure bottom is visible by aligning to bottom center
+          Positioned.fill(
+            child: Container(
+              color: Colors.grey[800],
+              child: mapImagePath != null
+                  ? _buildMapImage(mapImagePath!)
+                  : Container(
+                      color: Colors.grey[900],
+                      child: const Center(child: Text('No map available')),
+                    ),
+            ),
+          ),
+
+          // Game Canvas - Player and Active Enemy Only
+          if (player != null)
+            Positioned(
+              left: player!.x,
+              top: player!.y,
+              child: _PlayerSprite(player: player!, animationState: player!.currentAnimationState),
+            ),
+
+
+          // Active Enemy (only show current enemy)
+          if (activeEnemy != null && !activeEnemy!.isDefeated)
+            Positioned(
+              left: activeEnemy!.x,
+              top: activeEnemy!.y,
+              child: _EnemySprite(enemy: activeEnemy!),
+            ),
+
+          // HUD - Level Title, Health, and Controls Info
+          Positioned(
+            top: 16,
+            left: 16,
+            right: 200,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Level Title and Health
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        levelTitle.isNotEmpty ? levelTitle : 'Level $currentLevel',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (levelComplete)
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.green,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Column(
+                      children: [
+                        Text(
+                          '✓ Level Complete!',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        SizedBox(height: 8),
+                        Text(
+                          'Press Next to continue',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  )
+              ],
+            ),
+          ),
+
+          // On-screen mobile controls (left, right)
+          Positioned(
+            bottom: 16,
+            left: 16,
+            child: Row(
+              children: [
+                // Left button
+                GestureDetector(
+                  onTapDown: (_) {
+                    setState(() {
+                      leftPressed = true;
+                    });
+                  },
+                  onTapUp: (_) {
+                    setState(() {
+                      leftPressed = false;
+                    });
+                  },
+                  onTapCancel: () {
+                    setState(() {
+                      leftPressed = false;
+                    });
+                  },
+                  child: Container(
+                    width: 70,
+                    height: 70,
+                    decoration: BoxDecoration(
+                      color: leftPressed ? Colors.blueAccent : Colors.black54,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.arrow_left,
+                        color: Colors.white, size: 36),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                // Right button
+                GestureDetector(
+                  onTapDown: (_) {
+                    setState(() {
+                      rightPressed = true;
+                    });
+                  },
+                  onTapUp: (_) {
+                    setState(() {
+                      rightPressed = false;
+                    });
+                  },
+                  onTapCancel: () {
+                    setState(() {
+                      rightPressed = false;
+                    });
+                  },
+                  child: Container(
+                    width: 70,
+                    height: 70,
+                    decoration: BoxDecoration(
+                      color: rightPressed ? Colors.blueAccent : Colors.black54,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.arrow_right,
+                        color: Colors.white, size: 36),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Quick Next button (appears after defeating an enemy) - alternative to popup
+          if (activeEnemy != null &&
+              activeEnemy!.isDefeated &&
+              currentEnemyIndex < enemies.length)
+            Positioned(
+              bottom: 120,
+              right: 16,
+              child: ElevatedButton(
+                onPressed: () {
+                  // Advance to the next enemy and allow movement
+                  inBattle = false;
+                  quizShown = false;
+                  if (currentEnemyIndex < enemies.length) {
+                    activeEnemy = enemies[currentEnemyIndex];
+                    // ensure enemy is on ground
+                    activeEnemy!.y = (levelManager.cameraHeight - activeEnemy!.height - _groundOffset)
+                        .clamp(0.0, double.infinity);
+                  }
+                  if (!gameLoopController.isAnimating) {
+                    gameLoopController.repeat();
+                  }
+                  setState(() {});
+                },
+                child: const Text('Next'),
               ),
+            ),
+
+          // Enemy Counter
+          Positioned(
+            top: 20,
+            right: 20,
+            child: Column(
+              children: [
+                const SizedBox(height: 3),
+                // Counter container
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: const Color.fromARGB(221, 15, 9, 9),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child:  IconButton(
+                  onPressed: _showSettingsDialog,
+                  icon: const Icon(Icons.settings , color: Colors.white, size: 26),
+                  tooltip: 'Settings',
+                ),
+                ),
+              ],
             ),
           ),
         ],
       ),
-      body: SafeArea(
-        bottom: true,
-        child: Stack(
-          children: [
-            // Map Background - ensure bottom is visible by aligning to bottom center
-            Positioned.fill(
-              child: Container(
-                color: Colors.grey[800],
-                child: mapImagePath != null
-                    ? Image.asset(
-                        mapImagePath!,
-                        fit: BoxFit.cover,
-                        width: double.infinity,
-                        height: double.infinity,
-                        alignment: Alignment.bottomCenter,
-                        errorBuilder: (context, error, stackTrace) {
-                          return Container(
-                            color: Colors.grey[900],
-                            child: Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Icon(Icons.image_not_supported,
-                                      size: 64, color: Colors.grey),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    'Map: $mapImagePath',
-                                    style: const TextStyle(color: Colors.grey),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      )
-                    : Container(
-                        color: Colors.grey[900],
-                        child: const Center(child: Text('No map available')),
-                      ),
-              ),
-            ),
+    );
+  }
 
-            // Game Canvas - Player and Active Enemy Only
-            if (player != null)
-              Positioned(
-                left: player!.x,
-                top: player!.y,
-                child: _PlayerSprite(player: player!),
-              ),
-
-            // Active Enemy (only show current enemy)
-            if (activeEnemy != null && !activeEnemy!.isDefeated)
-              Positioned(
-                left: activeEnemy!.x,
-                top: activeEnemy!.y,
-                child: _EnemySprite(enemy: activeEnemy!),
-              ),
-
-            // HUD - Controls and Info
-            Positioned(
-              top: 20,
-              left: 0,
-              right: 200,
-              child: Column(
-                children: [
-                  if (levelComplete)
-                    Container(
+  void _showSettingsDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Settings'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Music Toggle
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(70),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Background Music', 
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        Switch(
+                          value: AudioService.instance.bgmVolume > 0,
+                          onChanged: (value) {
+                            setState(() {
+                              if (value) {
+                                AudioService.instance.setBgmVolume(bgmVolume > 0 ? bgmVolume : 0.3);
+                              } else {
+                                bgmVolume = AudioService.instance.bgmVolume;
+                                AudioService.instance.setBgmVolume(0.0);
+                              }
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                // Volume Control
+                if (AudioService.instance.bgmVolume > 0)
+                  Card(
+                    child: Padding(
                       padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.green,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Column(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '✓ Level Complete!',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                            ),
+                          const Text(
+                            'Music Volume',
+                            style: TextStyle(fontWeight: FontWeight.bold),
                           ),
-                          SizedBox(height: 8),
-                          Text(
-                            'Press Next to continue',
-                            style: TextStyle(color: Colors.white),
+                          Slider(
+                            value: bgmVolume,
+                            min: 0.0,
+                            max: 1.0,
+                            divisions: 10,
+                            label: '${(bgmVolume * 100).round()}%',
+                            onChanged: (value) {
+                              setState(() {
+                                bgmVolume = value;
+                              });
+                              AudioService.instance.setBgmVolume(value);
+                            },
                           ),
                         ],
                       ),
-                    )
-                ],
-              ),
-            ),
-
-            // On-screen mobile controls (left, right)
-            Positioned(
-              bottom: 16,
-              left: 16,
-              child: Row(
-                children: [
-                  // Left button
-                  GestureDetector(
-                    onTapDown: (_) {
-                      setState(() {
-                        leftPressed = true;
-                      });
-                    },
-                    onTapUp: (_) {
-                      setState(() {
-                        leftPressed = false;
-                      });
-                    },
-                    onTapCancel: () {
-                      setState(() {
-                        leftPressed = false;
-                      });
-                    },
-                    child: Container(
-                      width: 64,
-                      height: 64,
-                      decoration: BoxDecoration(
-                        color: leftPressed ? Colors.blueAccent : Colors.black54,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(Icons.arrow_left,
-                          color: Colors.white, size: 36),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  // Right button
-                  GestureDetector(
-                    onTapDown: (_) {
-                      setState(() {
-                        rightPressed = true;
-                      });
-                    },
-                    onTapUp: (_) {
-                      setState(() {
-                        rightPressed = false;
-                      });
-                    },
-                    onTapCancel: () {
-                      setState(() {
-                        rightPressed = false;
-                      });
-                    },
-                    child: Container(
-                      width: 64,
-                      height: 64,
-                      decoration: BoxDecoration(
-                        color: rightPressed ? Colors.blueAccent : Colors.black54,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(Icons.arrow_right,
-                          color: Colors.white, size: 36),
+                const SizedBox(height: 16),
+                // Game Options
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(30),
+                    child: Column(
+                      children: [
+                        const Text(
+                          'Game Options',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 10),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(context);
+                            Navigator.pop(context); // Navigate back to GameScreen
+                          },
+                          icon: const Icon(Icons.exit_to_app),
+                          label: const Text('balik sa Menu'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red,
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(context);
+                            // Reset level or something
+                            _resetLevel();
+                          },
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Restart Level'),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-
-            // Quick Next button (appears after defeating an enemy) - alternative to popup
-            if (activeEnemy != null &&
-                activeEnemy!.isDefeated &&
-                currentEnemyIndex < enemies.length)
-              Positioned(
-                bottom: 120,
-                right: 16,
-                child: ElevatedButton(
-                  onPressed: () {
-                    // Advance to the next enemy and allow movement
-                    inBattle = false;
-                    quizShown = false;
-                    if (currentEnemyIndex < enemies.length) {
-                      activeEnemy = enemies[currentEnemyIndex];
-                      // ensure enemy is on ground
-                      activeEnemy!.y = (levelManager.cameraHeight - activeEnemy!.height - _groundOffset)
-                          .clamp(0.0, double.infinity);
-                    }
-                    if (!gameLoopController.isAnimating) {
-                      gameLoopController.repeat();
-                    }
-                    setState(() {});
-                  },
-                  child: const Text('Next'),
-                ),
-              ),
-
-            // Jump button on the right side
-            Positioned(
-              bottom: 16,
-              right: 16,
-              child: GestureDetector(
-                onTap: () {
-                  setState(() {
-                    jumpTriggered = true;
-                  });
-                },
-                child: Container(
-                  width: 80,
-                  height: 80,
-                  decoration: BoxDecoration(
-                    color: Colors.transparent,
-                    borderRadius: BorderRadius.circular(40),
-                  ),
-                  child: const Center(
-                    child: Icon(Icons.arrow_upward, color: Colors.black, size: 36),
-                  ),
-                ),
-              ),
-            ),
-
-            // Enemy Counter
-            Positioned(
-              top: 80,
-              right: 20,
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.black87,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Column(
-                  children: [
-                    const Text(
-                      'Enemies',
-                      style: TextStyle(
-                          color: Colors.amber, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${(currentEnemyIndex < enemies.length ? currentEnemyIndex + 1 : enemies.length)}/${enemies.length}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+          ),
+          
         ),
       ),
     );
   }
+
+  void _resetLevel() {
+    // Reset level logic, perhaps reload the level
+    setState(() {
+      currentLevel = widget.levelNumber;
+      _loadLevel(currentLevel);
+    });
+  }
 }
 
-class _PlayerSprite extends StatelessWidget {
+/// Player sprite - simplified switching mechanism:
+/// - When player's currentAnimationState == 'run', this widget starts an internal Timer.periodic
+///   that toggles between player_idle.png and run1.png every 180ms.
+/// - When the state is not 'run', the timer is stopped and the idle image is shown.
+/// - It logs to terminal when the toggle timer starts/stops and if a toggle never happened after start.
+class _PlayerSprite extends StatefulWidget {
   final Player player;
+  final String animationState;
 
-  const _PlayerSprite({required this.player});
+  const _PlayerSprite({required this.player, required this.animationState});
+
+  @override
+  State<_PlayerSprite> createState() => _PlayerSpriteState();
+}
+
+class _PlayerSpriteState extends State<_PlayerSprite> {
+  bool _showRunFrame = false; // when true -> run1.png, when false -> player_idle.png
+  int _lastToggleTime = 0;
+
+  static const int _frameDurationMs = 180;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastToggleTime = DateTime.now().millisecondsSinceEpoch;
+    debugPrint('[PlayerSprite] Created with animationState: $widget.animationState');
+  }
+
+  @override
+  void didUpdateWidget(_PlayerSprite oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // If animation state changed (idle <-> run), start/stop toggler accordingly.
+    if (oldWidget.animationState != widget.animationState) {
+      debugPrint('[PlayerSprite] Animation state changed from ${oldWidget.animationState} to ${widget.animationState}');
+      if (widget.animationState == 'run') {
+        _lastToggleTime = DateTime.now().millisecondsSinceEpoch;
+        _showRunFrame = false;
+        debugPrint('[PlayerSprite] Started run animation');
+      } else {
+        _showRunFrame = false;
+        debugPrint('[PlayerSprite] Stopped run animation');
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    super.dispose();
+  }
+
+  String _currentSpritePath() {
+    // Choose path based on internal toggle when running, otherwise idle.
+    if (widget.animationState == 'run') {
+      return _showRunFrame
+          ? 'assets/images/player/run1.png'
+          : 'assets/images/player/player_idle.png';
+    }
+    // other states use idle as default (you can expand later)
+    return 'assets/images/player/player_idle.png';
+  }
 
   @override
   Widget build(BuildContext context) {
+    // Handle animation timing for run state
+    if (widget.animationState == 'run') {
+      final currentTime = DateTime.now().millisecondsSinceEpoch;
+      if (currentTime - _lastToggleTime >= _frameDurationMs) {
+        _showRunFrame = !_showRunFrame;
+        _lastToggleTime = currentTime;
+        debugPrint('[PlayerSprite] Toggled frame: $_showRunFrame');
+      }
+    }
+
+    final spritePath = _currentSpritePath();
+
     return Container(
-      width: player.width,
-      height: player.height,
+      width: widget.player.width,
+      height: widget.player.height,
       decoration: BoxDecoration(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(10),
@@ -886,26 +1249,34 @@ class _PlayerSprite extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // Dynamic sprite based on animation state
-          Image.asset(
-            _PlayerSprite._getSpritePath(player.currentAnimationState),
-            fit: BoxFit.cover,
-            width: player.width,
-            height: player.height,
-            errorBuilder: (context, error, stackTrace) {
-              return Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [Colors.blue, Colors.cyan],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
+          Transform(
+            transform: Matrix4.identity()..scaleByVector3(vm.Vector3(widget.player.isFacingRight ? 1.0 : -1.0, 1.0, 1.0)),
+            alignment: Alignment.center,
+            child: Image.asset(
+              spritePath,
+              key: ValueKey('$spritePath-${_showRunFrame ? "run1" : "idle"}'),
+              fit: BoxFit.contain,
+              width: widget.player.width,
+              height: widget.player.height,
+              gaplessPlayback: true,
+              errorBuilder: (context, error, stackTrace) {
+                debugPrint('Error loading player sprite: $spritePath - $error');
+                debugPrintStack(stackTrace: stackTrace);
+                return Container(
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Colors.blue, Colors.cyan],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(4),
                   ),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Icon(Icons.person, color: Colors.white, size: 24),
-              );
-            },
+                  child: const Icon(Icons.person, color: Colors.white, size: 24),
+                );
+              },
+            ),
           ),
+
           // Health bar
           Positioned(
             bottom: 2,
@@ -917,11 +1288,16 @@ class _PlayerSprite extends StatelessWidget {
                 color: Colors.red,
                 borderRadius: BorderRadius.circular(2),
               ),
-              child: Container(
-                width: (player.health / player.maxHealth) * (player.width - 4),
-                decoration: BoxDecoration(
-                  color: Colors.green,
-                  borderRadius: BorderRadius.circular(2),
+              child: FractionallySizedBox(
+                widthFactor: (widget.player.maxHealth > 0)
+                    ? (widget.player.health / widget.player.maxHealth).clamp(0.0, 1.0)
+                    : 0.0,
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.green,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
             ),
@@ -929,19 +1305,6 @@ class _PlayerSprite extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  static String _getSpritePath(String animationState) {
-    switch (animationState) {
-      case 'run':
-        return 'assets/images/player/run.gif';
-      case 'attack':
-        return 'assets/images/player/attack.gif';
-      case 'hurt':
-        return 'assets/images/player/hurt.gif';
-      default:
-        return 'assets/images/player/player_idle.gif';
-    }
   }
 }
 
@@ -956,6 +1319,9 @@ class _EnemySprite extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
+    // Use level-specific enemy sprite
+    final enemySpritePath = 'assets/images/enemies/level${enemy.level}-enemy.png';
+
     return Container(
       width: enemy.width,
       height: enemy.height,
@@ -967,7 +1333,7 @@ class _EnemySprite extends StatelessWidget {
         alignment: Alignment.center,
         children: [
           Image.asset(
-            'assets/images/player/enemy.png',
+            enemySpritePath,
             fit: BoxFit.cover,
             width: enemy.width,
             height: enemy.height,
@@ -989,6 +1355,7 @@ class _EnemySprite extends StatelessWidget {
                 default:
                   enemyColor = Colors.redAccent;
               }
+              debugPrint('Error loading enemy sprite: $enemySpritePath - $error');
               return Container(
                 decoration: BoxDecoration(
                   color: enemyColor,
@@ -998,47 +1365,9 @@ class _EnemySprite extends StatelessWidget {
               );
             },
           ),
-          // Enemy name label
-          Positioned(
-            top: 2,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              decoration: BoxDecoration(
-                color: Colors.black87,
-                borderRadius: BorderRadius.circular(2),
-              ),
-              child: Text(
-                enemy.name,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 8,
-                  fontWeight: FontWeight.bold,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-          // Health bar
-          Positioned(
-            bottom: 2,
-            left: 2,
-            right: 2,
-            child: Container(
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.red,
-                borderRadius: BorderRadius.circular(2),
-              ),
-              child: Container(
-                width: (enemy.health / enemy.maxHealth) * (enemy.width - 4),
-                decoration: BoxDecoration(
-                  color: Colors.green,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-          ),
+
+ 
+          
         ],
       ),
     );
@@ -1083,10 +1412,34 @@ class _QuizBattleDialogState extends State<_QuizBattleDialog> {
             const Icon(Icons.android, color: Colors.red),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                widget.enemy.name,
-                style: const TextStyle(color: Colors.white, fontSize: 18),
-                overflow: TextOverflow.ellipsis,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.enemy.name,
+                    style: const TextStyle(color: Colors.white, fontSize: 18),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 4),
+                  // Enemy health bar
+                  Container(
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: Colors.grey[700],
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: FractionallySizedBox(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: widget.enemy.health / widget.enemy.maxHealth,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Colors.red,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -1130,14 +1483,23 @@ class _QuizBattleDialogState extends State<_QuizBattleDialog> {
                                 submitting = true;
                               });
 
+                              // Play sound immediately
+                              if (isCorrect) {
+                                AudioService.instance.playCorrect();
+                              } else {
+                                AudioService.instance.playWrong();
+                              }
+
                               // Give the player a short moment to see feedback, then submit result.
-                              Future.delayed(const Duration(milliseconds: 700), () {
+                              final NavigatorState navigator = Navigator.of(context);
+                              Future.delayed(const Duration(milliseconds: 900), () {
                                 try {
                                   widget.onAnswerSubmitted(isCorrect);
-                                } catch (_) {}
-                                if (mounted) {
-                                  Navigator.of(context).maybePop();
+                                } catch (e) {
+                                  debugPrint('Error submitting answer: $e');
                                 }
+                                if (!mounted) return;
+                                navigator.pop();
                               });
                             }
                           : null,
@@ -1224,262 +1586,7 @@ class _QuizBattleDialogState extends State<_QuizBattleDialog> {
           ),
         ),
 
-        // Close / fallback button (in case user wants to manually close)
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
-            onPressed: () {
-              if (!submitting) {
-                // If user closes without selecting, resume gameplay
-                Navigator.of(context).pop();
-              }
-            },
-            child: const Text(
-              'Close',
-              style: TextStyle(color: Colors.white, fontSize: 16),
-            ),
-          ),
-        ),
       ],
     );
   }
-}
-
-/// Quiz model for enemy battles and lessons
-class Quiz {
-  final String id;
-  final String question;
-  final List<String> options;
-  final int correctAnswerIndex;
-  final String topic;
-  final String difficulty; // 'easy', 'medium', 'hard'
-  final String explanation;
-  final int xpReward;
-
-  Quiz({
-    required this.id,
-    required this.question,
-    required this.options,
-    required this.correctAnswerIndex,
-    required this.topic,
-    required this.difficulty,
-    required this.explanation,
-    this.xpReward = 10,
-  });
-
-  factory Quiz.fromJson(Map<String, dynamic> json) {
-    return Quiz(
-      id: json['id'],
-      question: json['question'],
-      options: List<String>.from(json['options']),
-      correctAnswerIndex: json['correctAnswerIndex'],
-      topic: json['topic'],
-      difficulty: json['difficulty'],
-      explanation: json['explanation'],
-      xpReward: json['xpReward'] ?? 10,
-    );
-  }
-
-  bool isAnswerCorrect(int selectedIndex) => selectedIndex == correctAnswerIndex;
-}
-
-/// Enemy configuration
-class EnemyConfig {
-  final String id;
-  final String name;
-  final String type; // 'slime', 'math_fiend', 'logic_golem', 'loop_bug'
-  final int level;
-  final double hp;
-  final double maxHp;
-  final double attackPower;
-  final List<Quiz> quizzes;
-  final String spritePath;
-
-  EnemyConfig({
-    required this.id,
-    required this.name,
-    required this.type,
-    required this.level,
-    required this.hp,
-    required this.maxHp,
-    required this.attackPower,
-    required this.quizzes,
-    required this.spritePath,
-  });
-}
-
-/// Level data structure
-class LevelConfig {
-  final int levelNumber;
-  final String title;
-  final String topic; // Java topic being taught
-  final String description;
-  final String mapImagePath;
-  final List<EnemyConfig> enemies;
-  final List<Quiz> lessonQuizzes;
-  final String lessonContent;
-  final int requiredScore;
-
-  LevelConfig({
-    required this.levelNumber,
-    required this.title,
-    required this.topic,
-    required this.description,
-    required this.mapImagePath,
-    required this.enemies,
-    required this.lessonQuizzes,
-    required this.lessonContent,
-    this.requiredScore = 70,
-  });
-}
-
-/// Game state enum
-enum GameStateEnum {
-  mainMenu,
-  levelSelect,
-  playing,
-  paused,
-  inBattle,
-  lessonActive,
-  gameOver,
-  levelComplete,
-}
-
-/// Player stats
-class PlayerStats {
-  double health;
-  double maxHealth;
-  double attackPower;
-  int xp;
-  int level;
-  int coins;
-  Map<String, int> defeatedEnemies;
-
-  PlayerStats({
-    this.health = 100,
-    this.maxHealth = 100,
-    this.attackPower = 25,
-    this.xp = 0,
-    this.level = 1,
-    this.coins = 0,
-    Map<String, int>? defeatedEnemies,
-  }) : defeatedEnemies = defeatedEnemies ?? {};
-
-  factory PlayerStats.fromJson(Map<String, dynamic> json) {
-    return PlayerStats(
-      health: json['health']?.toDouble() ?? 100,
-      maxHealth: json['maxHealth']?.toDouble() ?? 100,
-      attackPower: json['attackPower']?.toDouble() ?? 25,
-      xp: json['xp'] ?? 0,
-      level: json['level'] ?? 1,
-      coins: json['coins'] ?? 0,
-      defeatedEnemies:
-          Map<String, int>.from(json['defeatedEnemies'] ?? {}),
-    );
-  }
-
-  Map<String, dynamic> toJson() => {
-    'health': health,
-    'maxHealth': maxHealth,
-    'attackPower': attackPower,
-    'xp': xp,
-    'level': level,
-    'coins': coins,
-    'defeatedEnemies': defeatedEnemies,
-  };
-
-  void addXp(int amount) {
-    xp += amount;
-    // Level up every 100 XP
-    if (xp >= 100) {
-      levelUp();
-    }
-  }
-
-  void levelUp() {
-    level++;
-    xp = 0;
-    maxHealth *= 1.15;
-    health = maxHealth;
-    attackPower *= 1.2;
-  }
-}
-
-/// Battle result
-class BattleResult {
-  final bool playerWon;
-  final int damageDealt;
-  final int damageTaken;
-  final int xpGained;
-  final int coinsGained;
-
-  BattleResult({
-    required this.playerWon,
-    required this.damageDealt,
-    required this.damageTaken,
-    required this.xpGained,
-    required this.coinsGained,
-  });
-}
-
-/// Quiz answer record
-class QuizAnswer {
-  final String quizId;
-  final int selectedAnswerIndex;
-  final bool isCorrect;
-  final int timeSpentSeconds;
-
-  QuizAnswer({
-    required this.quizId,
-    required this.selectedAnswerIndex,
-    required this.isCorrect,
-    required this.timeSpentSeconds,
-  });
-
-  factory QuizAnswer.fromJson(Map<String, dynamic> json) {
-    return QuizAnswer(
-      quizId: json['quizId'],
-      selectedAnswerIndex: json['selectedAnswerIndex'],
-      isCorrect: json['isCorrect'],
-      timeSpentSeconds: json['timeSpentSeconds'],
-    );
-  }
-
-  Map<String, dynamic> toJson() => {
-    'quizId': quizId,
-    'selectedAnswerIndex': selectedAnswerIndex,
-    'isCorrect': isCorrect,
-    'timeSpentSeconds': timeSpentSeconds,
-  };
-}
-
-/// Game save data
-class GameSaveData {
-  final int currentLevel;
-  final PlayerStats playerStats;
-  final List<int> completedLevels;
-  final Map<String, dynamic> lastPosition;
-
-  GameSaveData({
-    required this.currentLevel,
-    required this.playerStats,
-    required this.completedLevels,
-    required this.lastPosition,
-  });
-
-  factory GameSaveData.fromJson(Map<String, dynamic> json) {
-    return GameSaveData(
-      currentLevel: json['currentLevel'],
-      playerStats: PlayerStats.fromJson(json['playerStats']),
-      completedLevels: List<int>.from(json['completedLevels'] ?? []),
-      lastPosition: json['lastPosition'] ?? {'x': 50, 'y': 300},
-    );
-  }
-
-  Map<String, dynamic> toJson() => {
-    'currentLevel': currentLevel,
-    'playerStats': playerStats.toJson(),
-    'completedLevels': completedLevels,
-    'lastPosition': lastPosition,
-  };
 }
