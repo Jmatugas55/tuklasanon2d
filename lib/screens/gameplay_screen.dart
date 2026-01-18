@@ -432,14 +432,15 @@ class _GamePlayScreenState extends State<GamePlayScreen>
           }
         }
       } else {
-        // Wrong answer: subtract fixed 15 HP from player (enemy damage)
+        // Wrong answer: subtract fixed 4 HP from player (enemy damage)
         player?.currentAnimationState = 'hurt';
         if (player != null) {
-          const double damagePerWrong = 15.0;
+          const double damagePerWrong = 4.0;
           player!.health -= damagePerWrong;
-          debugPrint('[Quiz] Wrong answer: player took $damagePerWrong damage, HP=${player!.health}/${player!.maxHealth}');
+          wrongAnswerCount++;
+          debugPrint('[Quiz] Wrong answer: player took $damagePerWrong damage, HP=${player!.health}/${player!.maxHealth}, wrong answers: $wrongAnswerCount');
 
-          if (player!.health <= 0) {
+          if (player!.health <= 0 || wrongAnswerCount >= 4) {
             player!.health = 0;
             AudioService.instance.playGameOver();
             Future.delayed(const Duration(milliseconds: 150), () {
@@ -1308,68 +1309,105 @@ class _PlayerSpriteState extends State<_PlayerSprite> {
   }
 }
 
-class _EnemySprite extends StatelessWidget {
+class _EnemySprite extends StatefulWidget {
   final Enemy enemy;
 
   const _EnemySprite({required this.enemy});
 
   @override
+  State<_EnemySprite> createState() => _EnemySpriteState();
+}
+
+class _EnemySpriteState extends State<_EnemySprite>
+    with TickerProviderStateMixin {
+  late AnimationController _floatController;
+  late Animation<double> _floatAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+    _floatController = AnimationController(
+      duration: const Duration(seconds: 2),
+      vsync: this,
+    )..repeat(reverse: true);
+
+    _floatAnimation = Tween<double>(
+      begin: -5.0,
+      end: 5.0,
+    ).animate(CurvedAnimation(
+      parent: _floatController,
+      curve: Curves.easeInOut,
+    ));
+  }
+
+  @override
+  void dispose() {
+    _floatController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (enemy.isDefeated) {
+    if (widget.enemy.isDefeated) {
       return const SizedBox.shrink();
     }
 
     // Use level-specific enemy sprite
-    final enemySpritePath = 'assets/images/enemies/level${enemy.level}-enemy.png';
+    final enemySpritePath = 'assets/images/enemies/level${widget.enemy.level}-enemy.png';
 
-    return Container(
-      width: enemy.width,
-      height: enemy.height,
-      decoration: BoxDecoration(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Image.asset(
-            enemySpritePath,
-            fit: BoxFit.cover,
-            width: enemy.width,
-            height: enemy.height,
-            errorBuilder: (context, error, stackTrace) {
-              Color enemyColor;
-              switch (enemy.type) {
-                case 'slime':
-                  enemyColor = Colors.lime;
-                  break;
-                case 'math_fiend':
-                  enemyColor = Colors.orange;
-                  break;
-                case 'logic_golem':
-                  enemyColor = Colors.purple;
-                  break;
-                case 'loop_bug':
-                  enemyColor = Colors.red;
-                  break;
-                default:
-                  enemyColor = Colors.redAccent;
-              }
-              debugPrint('Error loading enemy sprite: $enemySpritePath - $error');
-              return Container(
-                decoration: BoxDecoration(
-                  color: enemyColor,
-                  borderRadius: BorderRadius.circular(4),
+    return AnimatedBuilder(
+      animation: _floatAnimation,
+      builder: (context, child) {
+        return Transform.translate(
+          offset: Offset(0, _floatAnimation.value),
+          child: Container(
+            width: widget.enemy.width,
+            height: widget.enemy.height,
+            decoration: BoxDecoration(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Image.asset(
+                  enemySpritePath,
+                  fit: BoxFit.cover,
+                  width: widget.enemy.width,
+                  height: widget.enemy.height,
+                  errorBuilder: (context, error, stackTrace) {
+                    Color enemyColor;
+                    switch (widget.enemy.type) {
+                      case 'slime':
+                        enemyColor = Colors.lime;
+                        break;
+                      case 'math_fiend':
+                        enemyColor = Colors.orange;
+                        break;
+                      case 'logic_golem':
+                        enemyColor = Colors.purple;
+                        break;
+                      case 'loop_bug':
+                        enemyColor = Colors.red;
+                        break;
+                      default:
+                        enemyColor = Colors.redAccent;
+                    }
+                    debugPrint('Error loading enemy sprite: $enemySpritePath - $error');
+                    return Container(
+                      decoration: BoxDecoration(
+                        color: enemyColor,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: const Icon(Icons.android, color: Colors.white, size: 24),
+                    );
+                  },
                 ),
-                child: const Icon(Icons.android, color: Colors.white, size: 24),
-              );
-            },
+              ],
+            ),
           ),
-
- 
-          
-        ],
-      ),
+        );
+      },
     );
   }
 }
